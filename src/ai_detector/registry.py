@@ -2,6 +2,7 @@
 
 from collections import namedtuple
 from pathlib import Path
+import json
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[2]
@@ -74,21 +75,41 @@ def model_registry(project_dir=PROJECT_DIR):
 
 
 def _has_model_weights(spec):
+    folder = spec.artifact_path
+
     if spec.kind == "sklearn":
-        return spec.artifact_path.is_file()
+        return folder.is_file()
 
     if spec.kind == "peft":
-        patterns = ("adapter_model*.safetensors", "adapter_model*.bin")
-    else:
-        patterns = (
-            "model*.safetensors",
-            "pytorch_model*.bin",
-            "model*.index.json",
-            "pytorch_model*.index.json",
+        return any(
+            path.is_file()
+            for pattern in ("adapter_model*.safetensors", "adapter_model*.bin")
+            for path in folder.glob(pattern)
         )
-    return any(
-        any(spec.artifact_path.glob(pattern)) for pattern in patterns
-    )
+
+    # Single-file models
+    if any(
+        (folder / name).is_file()
+        for name in ("model.safetensors", "pytorch_model.bin")
+    ):
+        return True
+
+    # Sharded models: every file listed in the index must exist
+    for pattern in ("model*.index.json", "pytorch_model*.index.json"):
+        for index in folder.glob(pattern):
+            try:
+                data = json.loads(index.read_text(encoding="utf-8"))
+                weight_map = data.get("weight_map")
+
+                if isinstance(weight_map, dict) and weight_map and all(
+                    isinstance(name, str) and (folder / name).is_file()
+                    for name in weight_map.values()
+                ):
+                    return True
+            except (OSError, ValueError, AttributeError):
+                continue
+
+    return False
 
 
 def artifact_status(spec):
